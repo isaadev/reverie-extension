@@ -80,10 +80,30 @@ function apply() {
   dryGain.gain.setTargetAtTime(dry, t, 0.04);
 }
 
-// ── Find media element and connect ───────────────────────────────────────────
+// ── Find media element, retrying via MutationObserver if not ready yet ───────
+let _observer = null;
+
 function findAndConnect() {
   const el = document.querySelector('video') || document.querySelector('audio');
-  if (el) connect(el);
+  if (el) {
+    if (_observer) { _observer.disconnect(); _observer = null; }
+    connect(el);
+    return;
+  }
+  // Not found yet — watch the DOM for a video element to appear.
+  // This handles YouTube/SPA pages where the player loads after the script.
+  if (_observer) return;
+  _observer = new MutationObserver(() => {
+    const el = document.querySelector('video') || document.querySelector('audio');
+    if (el) {
+      _observer.disconnect();
+      _observer = null;
+      connect(el);
+    }
+  });
+  _observer.observe(document.documentElement, { childList: true, subtree: true });
+  // Stop watching after 15 s on pages that genuinely have no video
+  setTimeout(() => { if (_observer) { _observer.disconnect(); _observer = null; } }, 15000);
 }
 
 // ── Messages from popup ───────────────────────────────────────────────────────
@@ -96,7 +116,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     Object.assign(state, msg.payload);
     if (!connected) findAndConnect();
     else apply();
-    // Persist to storage
     chrome.storage.local.set({ reverieState: state });
     reply({ ok: true });
     return true;
@@ -105,13 +124,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 
 // ── YouTube SPA navigation fires this custom event ───────────────────────────
 document.addEventListener('yt-navigate-finish', () => {
-  connected = false;
+  connected  = false;
   sourceNode = null;
+  currentEl  = null;
   findAndConnect();
 });
 
 // ── Initial load ─────────────────────────────────────────────────────────────
-// Restore persisted state then attempt to connect
 chrome.storage.local.get('reverieState', ({ reverieState }) => {
   if (reverieState) Object.assign(state, reverieState);
   findAndConnect();

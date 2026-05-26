@@ -45,6 +45,13 @@
     }
   ],
 
+  "data_collection_permissions": {
+    "usageData": false,
+    "technicalData": false,
+    "locationData": false,
+    "personalData": false
+  },
+
   "browser_specific_settings": {
     "gecko": {
       "id": "reverie@isaadev",

@@ -5,7 +5,8 @@
 processes audio from any tab in real time using the Web Audio API. no downloads, no backend, no export — just open youtube or soundcloud and hit the extension.
 
 ![manifest](https://img.shields.io/badge/Manifest-V3-blue?style=flat-square)
-![platform](https://img.shields.io/badge/Chrome-Extension-yellow?style=flat-square&logo=googlechrome)
+![chrome](https://img.shields.io/badge/Chrome-supported-yellow?style=flat-square&logo=googlechrome)
+![firefox](https://img.shields.io/badge/Firefox-supported-orange?style=flat-square&logo=firefox)
 
 ---
 
@@ -28,11 +29,16 @@ processes audio from any tab in real time using the Web Audio API. no downloads,
 
 ## install (dev)
 
+**chrome**
 1. clone this repo
 2. open `chrome://extensions`
 3. enable developer mode (top right)
-4. click load unpacked
-5. select this folder
+4. click load unpacked - select this folder
+
+**firefox**
+1. open `about:debugging`
+2. click this firefox - load temporary add-on
+3. select the `manifest.json` file
 
 ## how it works
 

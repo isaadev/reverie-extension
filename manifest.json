@@ -38,6 +38,13 @@
     }
   ],
 
+  "web_accessible_resources": [
+    {
+      "resources": ["injected/injected.js"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+
   "browser_specific_settings": {
     "gecko": {
       "id": "reverie@isaadev",

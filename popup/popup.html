@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>reverie</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+
+    <!-- Header -->
+    <div class="header">
+      <div class="header-left">
+        <span class="logo-icon">⌇</span>
+        <span class="logo-text">reverie</span>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="enableToggle" />
+        <span class="toggle-track">
+          <span class="toggle-thumb"></span>
+        </span>
+      </label>
+    </div>
+
+    <!-- Presets -->
+    <div class="section-label">presets</div>
+    <div class="presets">
+      <button class="preset" data-speed="0.85" data-reverb="30">🌊 slowed</button>
+      <button class="preset" data-speed="0.78" data-reverb="65">✨ dreamy</button>
+      <button class="preset" data-speed="0.70" data-reverb="50">🌑 deep</button>
+      <button class="preset" data-speed="0.90" data-reverb="20">📻 lofi</button>
+      <button class="preset" data-speed="1.25" data-reverb="10">⚡ nightcore</button>
+    </div>
+
+    <!-- Sliders -->
+    <div class="sliders">
+      <div class="slider-row">
+        <div class="slider-header">
+          <span class="slider-label">speed</span>
+          <span class="slider-value" id="speedVal">0.85x</span>
+        </div>
+        <input type="range" id="speedSlider" min="0.5" max="1.5" step="0.01" value="0.85" />
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-header">
+          <span class="slider-label">reverb</span>
+          <span class="slider-value" id="reverbVal">35%</span>
+        </div>
+        <input type="range" id="reverbSlider" min="0" max="100" step="1" value="35" />
+      </div>
+    </div>
+
+    <!-- Status -->
+    <div class="status" id="status">connect to a page with video</div>
+
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

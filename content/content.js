@@ -1,14 +1,17 @@
 // reverie — content script
-// Hooks into any <video> or <audio> element on the page and routes
-// its output through Web Audio API nodes for speed, reverb, and pitch.
 
-let audioCtx    = null;
-let sourceNode  = null;
-let dryGain     = null;
-let wetGain     = null;
-let convolver   = null;
-let currentEl   = null;
-let connected   = false;
+let audioCtx   = null;
+let sourceNode = null;
+let dryGain    = null;
+let wetGain    = null;
+let convolver  = null;
+let currentEl  = null;
+let connected  = false;
+let _observer  = null;
+
+// WeakMap so we never call createMediaElementSource twice on the same element
+// (YouTube reuses the same <video> across page navigations — calling it twice throws)
+const audioSources = new WeakMap();
 
 const state = {
   enabled: false,
@@ -16,7 +19,7 @@ const state = {
   reverb:  35,
 };
 
-// ── Reverb impulse response (generated, no file needed) ──────────────────────
+// ── Programmatic reverb impulse (no IR file needed) ──────────────────────────
 function buildImpulse(duration = 2.8, decay = 2.2) {
   const rate = audioCtx.sampleRate;
   const len  = Math.floor(rate * duration);
@@ -30,23 +33,36 @@ function buildImpulse(duration = 2.8, decay = 2.2) {
   return buf;
 }
 
-// ── Wire up audio graph ───────────────────────────────────────────────────────
-function connect(el) {
+// ── Wire audio graph ──────────────────────────────────────────────────────────
+async function connect(el) {
   if (el === currentEl && connected) return;
 
-  // Disconnect previous source cleanly
-  if (sourceNode) { try { sourceNode.disconnect(); } catch (_) {} }
-
-  currentEl = el;
-
+  // Create / resume AudioContext (browsers suspend it until user interaction)
   if (!audioCtx) audioCtx = new AudioContext();
-  audioCtx.resume();
+  try { await audioCtx.resume(); } catch (_) {}
 
-  sourceNode = audioCtx.createMediaElementSource(el);
+  // Reuse existing source node — createMediaElementSource throws if called twice
+  // on the same element (YouTube reuses <video> across SPA navigations)
+  if (audioSources.has(el)) {
+    sourceNode = audioSources.get(el);
+  } else {
+    if (sourceNode) try { sourceNode.disconnect(); } catch (_) {}
+    try {
+      sourceNode = audioCtx.createMediaElementSource(el);
+      audioSources.set(el, sourceNode);
+    } catch (e) {
+      console.warn('[reverie] createMediaElementSource failed:', e);
+      return;
+    }
+  }
 
-  // Dry path (direct)
+  // Tear down old graph nodes before rebuilding
+  for (const node of [dryGain, wetGain, convolver]) {
+    if (node) try { node.disconnect(); } catch (_) {}
+  }
+  try { sourceNode.disconnect(); } catch (_) {}
+
   dryGain   = audioCtx.createGain();
-  // Wet path (reverb)
   wetGain   = audioCtx.createGain();
   convolver = audioCtx.createConvolver();
   convolver.buffer = buildImpulse();
@@ -57,32 +73,26 @@ function connect(el) {
   dryGain.connect(audioCtx.destination);
   wetGain.connect(audioCtx.destination);
 
+  currentEl = el;
   connected = true;
   apply();
 }
 
-// ── Apply current state to nodes ─────────────────────────────────────────────
+// ── Apply state to nodes ──────────────────────────────────────────────────────
 function apply() {
   if (!currentEl) return;
 
   const { enabled, speed, reverb } = state;
-
-  // Speed — native playbackRate, no latency, browser preserves pitch by default
   currentEl.playbackRate = enabled ? speed : 1.0;
 
   if (!connected) return;
-
   const t   = audioCtx.currentTime;
   const wet = enabled ? reverb / 100 : 0;
-  const dry = 1; // always pass dry signal so audio never cuts out
-
   wetGain.gain.setTargetAtTime(wet, t, 0.04);
-  dryGain.gain.setTargetAtTime(dry, t, 0.04);
+  dryGain.gain.setTargetAtTime(1,   t, 0.04);
 }
 
-// ── Find media element, retrying via MutationObserver if not ready yet ───────
-let _observer = null;
-
+// ── Find video and connect, retrying via MutationObserver ────────────────────
 function findAndConnect() {
   const el = document.querySelector('video') || document.querySelector('audio');
   if (el) {
@@ -90,19 +100,12 @@ function findAndConnect() {
     connect(el);
     return;
   }
-  // Not found yet — watch the DOM for a video element to appear.
-  // This handles YouTube/SPA pages where the player loads after the script.
-  if (_observer) return;
+  if (_observer) return; // already watching
   _observer = new MutationObserver(() => {
     const el = document.querySelector('video') || document.querySelector('audio');
-    if (el) {
-      _observer.disconnect();
-      _observer = null;
-      connect(el);
-    }
+    if (el) { _observer.disconnect(); _observer = null; connect(el); }
   });
   _observer.observe(document.documentElement, { childList: true, subtree: true });
-  // Stop watching after 15 s on pages that genuinely have no video
   setTimeout(() => { if (_observer) { _observer.disconnect(); _observer = null; } }, 15000);
 }
 
@@ -122,15 +125,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
 });
 
-// ── YouTube SPA navigation fires this custom event ───────────────────────────
+// ── YouTube SPA navigation ────────────────────────────────────────────────────
 document.addEventListener('yt-navigate-finish', () => {
-  connected  = false;
-  sourceNode = null;
-  currentEl  = null;
+  // Don't reset connected/sourceNode — the <video> element is reused,
+  // just call apply() to re-sync speed/reverb to the new video
+  connected = false;
+  currentEl = null;
   findAndConnect();
 });
 
-// ── Initial load ─────────────────────────────────────────────────────────────
+// ── Init ──────────────────────────────────────────────────────────────────────
 chrome.storage.local.get('reverieState', ({ reverieState }) => {
   if (reverieState) Object.assign(state, reverieState);
   findAndConnect();

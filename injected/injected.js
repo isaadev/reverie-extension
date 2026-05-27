@@ -98,7 +98,7 @@
   function findAndConnect() {
     const el = document.querySelector('video') || document.querySelector('audio');
     if (el) { connect(el); return; }
-    // Watch for it
+    // Watch for it via MutationObserver
     const obs = new MutationObserver(() => {
       const el = document.querySelector('video') || document.querySelector('audio');
       if (el) { obs.disconnect(); connect(el); }
@@ -106,6 +106,21 @@
     obs.observe(document.documentElement, { childList: true, subtree: true });
     setTimeout(() => obs.disconnect(), 15000);
   }
+
+  // ── Intercept dynamically created media elements (SoundCloud, etc.) ────────
+  // SoundCloud creates <audio> elements via JS and never attaches them to the
+  // DOM, so querySelector never finds them. Patch createElement to catch them.
+  const _createElement = document.createElement.bind(document);
+  document.createElement = function (tag, ...args) {
+    const el = _createElement(tag, ...args);
+    if (tag.toLowerCase() === 'audio' || tag.toLowerCase() === 'video') {
+      // Wait a tick so the site can set src/load before we wire up
+      setTimeout(() => {
+        if (!R.connected || R.currentEl !== el) connect(el);
+      }, 0);
+    }
+    return el;
+  };
 
   // ── Message bus with content.js ───────────────────────────────────────────
   function emit(type, extra) {
@@ -128,11 +143,19 @@
     }
   });
 
-  // YouTube SPA navigation
+  // ── YouTube SPA navigation ────────────────────────────────────────────────
   document.addEventListener('yt-navigate-finish', () => {
     R.connected = false; R.currentEl = null;
     setTimeout(findAndConnect, 300);
   });
+
+  // ── SoundCloud / generic SPA navigation (history API) ────────────────────
+  const _pushState = history.pushState.bind(history);
+  history.pushState = function (...args) {
+    _pushState(...args);
+    setTimeout(findAndConnect, 500);
+  };
+  window.addEventListener('popstate', () => setTimeout(findAndConnect, 500));
 
   findAndConnect();
   emit('ready');

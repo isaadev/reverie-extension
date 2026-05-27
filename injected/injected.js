@@ -1,33 +1,35 @@
-// reverie — page-context script
-// Injected into the page's own JS context so the AudioContext + source node
-// survive extension reloads. Communicates with content.js via postMessage.
+// reverie — page-context audio engine
+// Runs at document_start in the MAIN world so our Web Audio patches
+// are in place before YouTube, SoundCloud, or any other site initialises
+// its player. Communicates with content.js via window.postMessage.
 
 (function () {
   'use strict';
 
-  // Guard: only initialise once even if the extension reloads
   if (window.__reverie) {
     window.postMessage({ __rev: 'ready' }, '*');
     return;
   }
 
   const R = window.__reverie = {
-    audioCtx:   null,
-    sourceNode: null,
-    dryGain:    null,
-    wetGain:    null,
-    convolver:  null,
-    currentEl:  null,
-    connected:  false,
+    audioCtx:      null,
+    dryGain:       null,
+    wetGain:       null,
+    convolver:     null,
+    chainInserted: false,
+    currentEl:     null,
   };
+
+  // Nodes we create — used to skip re-interception of our own connections
+  const OUR_NODES = new WeakSet();
 
   const state = { enabled: false, speed: 0.85, reverb: 35 };
 
-  // ── Reverb impulse ────────────────────────────────────────────────────────
-  function buildImpulse() {
-    const rate = R.audioCtx.sampleRate;
+  // ── Reverb impulse (programmatic, no file needed) ─────────────────────────
+  function buildImpulse(ctx) {
+    const rate = ctx.sampleRate;
     const len  = Math.floor(rate * 2.8);
-    const buf  = R.audioCtx.createBuffer(2, len, rate);
+    const buf  = ctx.createBuffer(2, len, rate);
     for (let c = 0; c < 2; c++) {
       const ch = buf.getChannelData(c);
       for (let i = 0; i < len; i++)
@@ -36,93 +38,122 @@
     return buf;
   }
 
-  // ── Wire graph ────────────────────────────────────────────────────────────
-  function wire(src) {
-    for (const n of [R.dryGain, R.wetGain, R.convolver])
-      if (n) try { n.disconnect(); } catch (_) {}
-    try { src.disconnect(); } catch (_) {}
+  // ── Insert our dry/wet chain just before AudioDestination ─────────────────
+  // Called the first time any node connects to AudioContext.destination.
+  // Works for YouTube, SoundCloud, Spotify — any Web Audio pipeline.
+  function insertChain(ctx) {
+    if (R.chainInserted && R.audioCtx === ctx) return;
 
-    R.dryGain   = R.audioCtx.createGain();
-    R.wetGain   = R.audioCtx.createGain();
-    R.convolver = R.audioCtx.createConvolver();
-    R.convolver.buffer = buildImpulse();
+    R.audioCtx   = ctx;
+    R.dryGain    = ctx.createGain();
+    R.wetGain    = ctx.createGain();
+    R.convolver  = ctx.createConvolver();
+    R.convolver.buffer = buildImpulse(ctx);
 
-    src.connect(R.dryGain);
-    src.connect(R.convolver);
-    R.convolver.connect(R.wetGain);
-    R.dryGain.connect(R.audioCtx.destination);
-    R.wetGain.connect(R.audioCtx.destination);
-    R.sourceNode = src;
+    OUR_NODES.add(R.dryGain);
+    OUR_NODES.add(R.wetGain);
+    OUR_NODES.add(R.convolver);
+
+    // Wire: dry → destination, convolver → wet → destination
+    _connect.call(R.dryGain,   ctx.destination);
+    _connect.call(R.convolver, R.wetGain);
+    _connect.call(R.wetGain,   ctx.destination);
+
+    R.chainInserted = true;
+    applyGains();
   }
 
-  // ── Connect ───────────────────────────────────────────────────────────────
-  function connect(el) {
-    if (!R.audioCtx) R.audioCtx = new AudioContext();
-    R.audioCtx.resume();
+  // ── Patch AudioNode.prototype.connect ─────────────────────────────────────
+  // Intercept any node connecting directly to AudioContext.destination and
+  // redirect it through our reverb chain instead.
+  const _connect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (dest, outCh, inCh) {
+    const args = outCh !== undefined
+      ? (inCh !== undefined ? [outCh, inCh] : [outCh])
+      : [];
 
-    // Same element, already wired — just re-apply state
-    if (el === R.currentEl && R.connected) { apply(); return; }
-
-    // Reuse our own source node if we already wrapped this element
-    if (R.sourceNode && el === R.currentEl) {
-      wire(R.sourceNode);
-    } else {
-      try {
-        wire(R.audioCtx.createMediaElementSource(el));
-      } catch (e) {
-        // Element is already owned by a source node we don't have a ref to
-        // (e.g. YouTube itself). Speed via playbackRate still works.
-        emit('conflict');
-        return;
-      }
+    // Skip our own nodes to prevent infinite loops
+    if (OUR_NODES.has(this)) {
+      return _connect.call(this, dest, ...args);
     }
 
-    R.currentEl = el;
-    R.connected = true;
-    apply();
+    // Intercept connection to destination → redirect through our chain
+    if (dest instanceof AudioDestinationNode) {
+      insertChain(dest.context);
+      // Redirect this node's output to our dryGain input (and convolver for reverb)
+      _connect.call(this, R.dryGain,   ...args);
+      _connect.call(this, R.convolver, ...args);
+      return R.dryGain; // return value matches spec (AudioNode)
+    }
+
+    return _connect.call(this, dest, ...args);
+  };
+
+  // ── Patch AudioContext constructor to capture context early ───────────────
+  // Needed so we can call resume() and track the active context.
+  const _AC = window.AudioContext || window.webkitAudioContext;
+  if (_AC) {
+    const Patched = function (...args) {
+      const ctx = new _AC(...args);
+      if (!R.audioCtx) R.audioCtx = ctx;
+      return ctx;
+    };
+    Patched.prototype = _AC.prototype;
+    window.AudioContext = window.webkitAudioContext = Patched;
   }
 
-  // ── Apply ─────────────────────────────────────────────────────────────────
+  // ── Apply speed + reverb gains ────────────────────────────────────────────
+  function applyGains() {
+    if (!R.chainInserted) return;
+    const t   = R.audioCtx.currentTime;
+    const wet = state.enabled ? state.reverb / 100 : 0;
+    R.wetGain.gain.setTargetAtTime(wet, t, 0.04);
+    R.dryGain.gain.setTargetAtTime(1,   t, 0.04);
+  }
+
+  function applySpeed() {
+    if (!R.currentEl) return;
+    R.currentEl.playbackRate = state.enabled ? state.speed : 1.0;
+  }
+
   function apply() {
-    if (R.currentEl)
-      R.currentEl.playbackRate = state.enabled ? state.speed : 1.0;
-
-    if (!R.connected) return;
-    const t = R.audioCtx.currentTime;
-    R.wetGain.gain.setTargetAtTime(state.enabled ? state.reverb / 100 : 0, t, 0.04);
-    R.dryGain.gain.setTargetAtTime(1, t, 0.04);
-    emit('state', { connected: R.connected });
+    applySpeed();
+    applyGains();
+    if (R.audioCtx?.state === 'suspended') R.audioCtx.resume();
+    emit('state', { connected: R.chainInserted });
   }
 
-  // ── Find video ────────────────────────────────────────────────────────────
-  function findAndConnect() {
-    const el = document.querySelector('video') || document.querySelector('audio');
-    if (el) { connect(el); return; }
-    // Watch for it via MutationObserver
-    const obs = new MutationObserver(() => {
-      const el = document.querySelector('video') || document.querySelector('audio');
-      if (el) { obs.disconnect(); connect(el); }
-    });
-    obs.observe(document.documentElement, { childList: true, subtree: true });
-    setTimeout(() => obs.disconnect(), 15000);
-  }
-
-  // ── Intercept dynamically created media elements (SoundCloud, etc.) ────────
-  // SoundCloud creates <audio> elements via JS and never attaches them to the
-  // DOM, so querySelector never finds them. Patch createElement to catch them.
+  // ── Track media elements for playbackRate control ─────────────────────────
   const _createElement = document.createElement.bind(document);
   document.createElement = function (tag, ...args) {
     const el = _createElement(tag, ...args);
     if (tag.toLowerCase() === 'audio' || tag.toLowerCase() === 'video') {
-      // Wait a tick so the site can set src/load before we wire up
-      setTimeout(() => {
-        if (!R.connected || R.currentEl !== el) connect(el);
-      }, 0);
+      R.currentEl = el;
+      if (state.enabled) el.playbackRate = state.speed;
     }
     return el;
   };
 
-  // ── Message bus with content.js ───────────────────────────────────────────
+  // Also catch pre-existing elements
+  function findMediaEl() {
+    const el = document.querySelector('video') || document.querySelector('audio');
+    if (el) R.currentEl = el;
+  }
+
+  // ── SPA navigation ────────────────────────────────────────────────────────
+  document.addEventListener('yt-navigate-finish', () => {
+    R.chainInserted = false;
+    setTimeout(findMediaEl, 300);
+  });
+
+  const _pushState = history.pushState.bind(history);
+  history.pushState = function (...args) {
+    _pushState(...args);
+    setTimeout(findMediaEl, 500);
+  };
+  window.addEventListener('popstate', () => setTimeout(findMediaEl, 500));
+
+  // ── Message bus ───────────────────────────────────────────────────────────
   function emit(type, extra) {
     window.postMessage({ __rev: type, ...extra }, '*');
   }
@@ -133,30 +164,13 @@
 
     if (cmd === 'SET_STATE') {
       Object.assign(state, payload);
-      if (!R.connected) findAndConnect(); else apply();
+      apply();
     }
     if (cmd === 'GET_STATE') {
-      emit('state', { state: { ...state }, connected: R.connected });
-    }
-    if (cmd === 'RESET') {
-      R.connected = false; R.currentEl = null; findAndConnect();
+      emit('state', { state: { ...state }, connected: R.chainInserted });
     }
   });
 
-  // ── YouTube SPA navigation ────────────────────────────────────────────────
-  document.addEventListener('yt-navigate-finish', () => {
-    R.connected = false; R.currentEl = null;
-    setTimeout(findAndConnect, 300);
-  });
-
-  // ── SoundCloud / generic SPA navigation (history API) ────────────────────
-  const _pushState = history.pushState.bind(history);
-  history.pushState = function (...args) {
-    _pushState(...args);
-    setTimeout(findAndConnect, 500);
-  };
-  window.addEventListener('popstate', () => setTimeout(findAndConnect, 500));
-
-  findAndConnect();
+  findMediaEl();
   emit('ready');
 })();

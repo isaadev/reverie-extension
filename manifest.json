@@ -33,6 +33,18 @@
         "*://*.twitch.tv/*",
         "*://*.vimeo.com/*"
       ],
+      "js": ["injected/injected.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://*.soundcloud.com/*",
+        "*://*.spotify.com/*",
+        "*://*.twitch.tv/*",
+        "*://*.vimeo.com/*"
+      ],
       "js": ["content/content.js"],
       "run_at": "document_idle"
     }

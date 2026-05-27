@@ -111,11 +111,6 @@
     R.dryGain.gain.setTargetAtTime(1,   t, 0.04);
   }
 
-  function applySpeed() {
-    if (!R.currentEl) return;
-    R.currentEl.playbackRate = state.enabled ? state.speed : 1.0;
-  }
-
   function apply() {
     applySpeed();
     applyGains();
@@ -123,21 +118,41 @@
     emit('state', { connected: R.chainInserted });
   }
 
-  // ── Track media elements for playbackRate control ─────────────────────────
+  // ── Track ALL media elements for playbackRate control ────────────────────
+  // SoundCloud may reset playbackRate internally — re-assert ours on ratechange.
+  const mediaEls = new Set();
+
+  function trackEl(el) {
+    if (mediaEls.has(el)) return;
+    mediaEls.add(el);
+    R.currentEl = el;
+    if (state.enabled) el.playbackRate = state.speed;
+    el.addEventListener('ratechange', () => {
+      if (state.enabled && Math.abs(el.playbackRate - state.speed) > 0.01) {
+        el.playbackRate = state.speed;
+      }
+    });
+  }
+
   const _createElement = document.createElement.bind(document);
   document.createElement = function (tag, ...args) {
     const el = _createElement(tag, ...args);
-    if (tag.toLowerCase() === 'audio' || tag.toLowerCase() === 'video') {
-      R.currentEl = el;
-      if (state.enabled) el.playbackRate = state.speed;
-    }
+    if (tag.toLowerCase() === 'audio' || tag.toLowerCase() === 'video') trackEl(el);
     return el;
   };
 
-  // Also catch pre-existing elements
   function findMediaEl() {
-    const el = document.querySelector('video') || document.querySelector('audio');
-    if (el) R.currentEl = el;
+    document.querySelectorAll('video, audio').forEach(trackEl);
+  }
+
+  function applySpeed() {
+    const speed = state.enabled ? state.speed : 1.0;
+    mediaEls.forEach(el => { try { el.playbackRate = speed; } catch (_) {} });
+    // Fallback: also hit whatever's in the DOM right now
+    document.querySelectorAll('video, audio').forEach(el => {
+      trackEl(el);
+      try { el.playbackRate = speed; } catch (_) {}
+    });
   }
 
   // ── SPA navigation ────────────────────────────────────────────────────────
